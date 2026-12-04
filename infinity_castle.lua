@@ -19,7 +19,7 @@ local TREADMILL = {
 local CONFIG_FILE = "IC_config.json"
 
 local DEFAULT = {
-    ["Script URL"] = "",
+    ["Script URL"] = "https://raw.githubusercontent.com/linzzx-Z/linzzsap-autodungeon/refs/heads/main/infinity_castle.lua",
     ["Webhook URL"] = "",
     ["Dungeon"] = "Infinity Castle",
     ["Join Delay"] = 5,
@@ -27,8 +27,10 @@ local DEFAULT = {
     ["Team Size"] = 4,
     ["Item Check Interval"] = 3,
     ["Items To Track"] = { "Essence", "Golden Seal", "Demonic Syringe" },
-    ["Footer"] = "Infinity Castle | Inventory Monitor  |  @Linzzx Z",
 }
+
+-- Footer dikunci, tidak bisa diubah lewat config
+local FOOTER = "Infinity Castle | Inventory Monitor  |  @Linzzx Z"
 
 local function loadConfig()
     local cfg = getgenv().ICConfig
@@ -135,7 +137,7 @@ local function sendItem(item, gained, totals)
                 description = "-# Item berhasil didapatkan\n\n**Inventory**\n"
                     .. table.concat(lines, "\n"),
                 color = 0xE67E22,
-                footer = { text = CFG["Footer"] },
+                footer = { text = FOOTER },
                 timestamp = DateTime.now():ToIsoDate(),
             }}
         }),
