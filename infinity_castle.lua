@@ -25,6 +25,8 @@ local DEFAULT = {
     ["Join Delay"] = 5,
     ["Retry Delay"] = 8,
     ["Team Size"] = 4,
+    ["Team Source"] = "Both",
+    ["Exclude Stages"] = { "InfinityCastle", "Dungeons", "DungeonPack" },
     ["Item Check Interval"] = 3,
     ["Items To Track"] = { "Essence", "Golden Seal", "Demonic Syringe" },
 }
@@ -190,6 +192,17 @@ if game.PlaceId == LOBBY_ID then
     local PlayerData = require(RS:WaitForChild("Shared"):WaitForChild("Modules")
         :WaitForChild("DataReceiver"):WaitForChild("PlayerData"))
     local TowerUtil = require(RS.Shared:WaitForChild("Utilities"):WaitForChild("TowerUtil"))
+    local CharConfig = require(RS.Shared:WaitForChild("Configs"):WaitForChild("CharacterConfig"))
+
+    -- Unit dari stage tertentu tidak bisa dipakai di team dungeon
+    local EXCLUDE = {}
+    for _, st in ipairs(CFG["Exclude Stages"]) do EXCLUDE[st] = true end
+
+    local function blocked(u)
+        local ok, cfg = pcall(CharConfig.Get, u.CharacterName)
+        if not ok or type(cfg) ~= "table" then return false end
+        return EXCLUDE[tostring(cfg.Stage)] or EXCLUDE[tostring(cfg.AssetStage)] or false
+    end
 
     for _ = 1, 40 do
         local ok, d = pcall(PlayerData.Get)
@@ -203,7 +216,8 @@ if game.PlaceId == LOBBY_ID then
             if type(list) == "table" then
                 for _, u in pairs(list) do
                     if type(u) == "table" and type(u.Id) == "string"
-                        and not (TowerUtil.NeverPlayable and TowerUtil.NeverPlayable[u.CharacterName]) then
+                        and not (TowerUtil.NeverPlayable and TowerUtil.NeverPlayable[u.CharacterName])
+                        and not blocked(u) then
                         local ok, stats = pcall(TowerUtil.GetStats, u)
                         u._dmg = ok and stats and stats.Damage or tonumber(u.Weight) or 0
                         table.insert(units, u)
@@ -226,10 +240,20 @@ if game.PlaceId == LOBBY_ID then
         if type(d) ~= "table" then return out end
 
         local packs = d.Inventory and d.Inventory.Packs or {}
-        local all = topIds({ packs.Placed, packs.Backpack })
-        if #all > 0 then table.insert(out, all) end
-        local placed = topIds({ packs.Placed })
-        if #placed > 0 then table.insert(out, placed) end
+        local src = string.lower(CFG["Team Source"])
+
+        if src == "backpack" then
+            local a = topIds({ packs.Backpack })
+            if #a > 0 then table.insert(out, a) end
+        elseif src == "placed" then
+            local a = topIds({ packs.Placed })
+            if #a > 0 then table.insert(out, a) end
+        else
+            local all = topIds({ packs.Placed, packs.Backpack })
+            if #all > 0 then table.insert(out, all) end
+            local placed = topIds({ packs.Placed })
+            if #placed > 0 then table.insert(out, placed) end
+        end
         return out
     end
 
