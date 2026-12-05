@@ -19,7 +19,7 @@ local TREADMILL = {
 local CONFIG_FILE = "IC_config.json"
 
 local DEFAULT = {
-    ["Script URL"] = "https://raw.githubusercontent.com/linzzx-Z/linzzsap-autodungeon/refs/heads/main/infinity_castle.lua",
+    ["Script URL"] = "https://raw.githubusercontent.com/linzzx-Z/sap-autodungeon/refs/heads/main/infinity_castle.lua",
     ["Webhook URL"] = "",
     ["Dungeon"] = "Infinity Castle",
     ["Join Delay"] = 5,
