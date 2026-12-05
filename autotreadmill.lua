@@ -6,7 +6,7 @@ local player = Players.LocalPlayer
 local pg = player:WaitForChild("PlayerGui")
 
 local OFFSET_Y = 25    -- geser titik klik (piksel, positif = turun)
-local TAP_DELAY = 0.1  -- detik antar tap
+local TAP_DELAY = 0.5  -- detik antar tap
 
 local enabled = false
 
