@@ -420,15 +420,3 @@ elseif game.PlaceId == DUNGEON_ID then
         task.wait(1)
     end
 end
-On then
-                Towers.SetAuto:FireServer(true)
-                autoOn = true
-            end
-            Towers.Treadmill:FireServer(TREADMILL)
-        end)
-        task.wait(1)
-    end
-
-else
-    warn("[IC] PlaceId tidak dikenal:", game.PlaceId)
-end
