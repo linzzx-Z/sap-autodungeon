@@ -34,22 +34,13 @@ old=hookmetamethod(game,"__namecall",function(self,...)
  local m=getnamecallmethod()
  if (m=="FireServer" or m=="InvokeServer") and typeof(self)=="Instance" then
   local a=table.pack(...)
-  local name=self:GetFullName()
-  if m=="InvokeServer" and name:find("Trade",1,true) then
-   local r=table.pack(old(self,...))
-   task.defer(function()
-    add("OUT "..name..":"..m.."("..pack(table.unpack(a,1,a.n))..") -> "..pack(table.unpack(r,1,r.n)))
-   end)
-   return table.unpack(r,1,r.n)
-  end
   task.defer(function()
-   local k="OUT"..name
-   if not limited(k) then add("OUT "..name..":"..m.."("..pack(table.unpack(a,1,a.n))..")") end
+   local k="OUT"..self:GetFullName()
+   if not limited(k) then add("OUT "..self:GetFullName()..":"..m.."("..pack(table.unpack(a,1,a.n))..")") end
   end)
  end
  return old(self,...)
 end)
-
 local function hook(r)
  if r:IsA("RemoteEvent") or r:IsA("UnreliableRemoteEvent") then
   r.OnClientEvent:Connect(function(...)
