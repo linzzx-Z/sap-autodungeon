@@ -1,6 +1,7 @@
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local player = Players.LocalPlayer
 
 -- Cegah jalan dobel di server yang sama (tetap jalan lagi setelah teleport)
@@ -28,14 +29,18 @@ local DEFAULT = {
     ["Team Source"] = "Both",
     ["Exclude Stages"] = { "InfinityCastle", "Dungeons", "DungeonPack" },
     ["Items To Track"] = { "Essence", "Golden Seal", "Demonic Syringe" },
-    ["Uptime Hours"] = 3,
+    ["Item Webhook Delay"] = 10,
     ["Auto Ult"] = true,
     ["No Cutscenes"] = true,
     ["Dungeon Treadmill"] = true,
+    ["GUI"] = true,
+    ["Black Screen"] = true,
+    ["FPS Cap"] = 5,
+    ["Lobby FPS Cap"] = 15,
 }
 
 -- Footer dikunci, tidak bisa diubah lewat config
-local FOOTER = "Infinity Castle | Inventory Monitor  |  @Linzzx Z"
+local FOOTER = "AUTO DUNGEON  |  @Linzzx Z"
 
 local function loadConfig()
     local cfg = getgenv().ICConfig
@@ -63,12 +68,6 @@ if queue_on_teleport then
     end
 end
 
-local function setFps(fps)
-    if type(setfpscap) == "function" then
-        pcall(setfpscap, fps)
-    end
-end
-
 local function ser(v, d)
     d = d or 0
     if type(v) == "table" then
@@ -80,6 +79,12 @@ local function ser(v, d)
         return "{" .. table.concat(out, ", ") .. "}"
     end
     return tostring(v)
+end
+
+local function fmt(n)
+    local s = tostring(math.floor(tonumber(n) or 0))
+    local r = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    return (r:gsub("^,", ""))
 end
 
 -- ===== Item (dibaca dari attribute player: <Nama>Count) =====
@@ -111,7 +116,7 @@ for _ = 1, 20 do
     task.wait(0.5)
 end
 
--- ===== State (bertahan setelah teleport) =====
+-- ===== State (bertahan setelah teleport dan restart) =====
 local STATE_FILE = "ic_state_" .. player.Name .. ".json"
 local S = {}
 if isfile and isfile(STATE_FILE) then
@@ -123,17 +128,12 @@ do
     local now = os.time()
     if not S.lastSeen or now - S.lastSeen > 900 then
         S.sessionStart = now
-        S.lastUptime = now
-        S.runs = 0
-        S.best = 0
-        S.baseItems = items()
     end
     S.lastSeen = now
-    S.baseItems = S.baseItems or items()
-    S.lastUptime = S.lastUptime or now
     S.sessionStart = S.sessionStart or now
     S.runs = S.runs or 0
     S.best = S.best or 0
+    S.lastWave = S.lastWave or 0
 end
 
 local function save()
@@ -144,38 +144,66 @@ task.spawn(function()
     while true do
         S.lastSeen = os.time()
         save()
-        task.wait(5)
+        task.wait(10)
     end
 end)
 
--- ===== Webhook (dinonaktifkan) =====
-local function post(title, desc)
-    -- Semua pengiriman webhook dimatikan
+-- ===== Fase (untuk GUI) =====
+local phase = "lobby" -- lobby | start | farm | retry
+local autoOn = false
+
+-- ===== Webhook (hanya saat mendapat item) =====
+local req = request or http_request or (syn and syn.request)
+
+local function post(desc)
+    if CFG["Webhook URL"] == "" or not req then return end
+    pcall(req, {
+        Url = CFG["Webhook URL"],
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode({
+            embeds = {{
+                description = desc,
+                color = 0x2B2D31,
+                footer = { text = FOOTER },
+                timestamp = DateTime.now():ToIsoDate(),
+            }}
+        }),
+    })
 end
 
-local function gainLines(cur, base)
-    local out = {}
+local pend, pendScheduled = {}, false
+
+local function flush()
+    pendScheduled = false
+    local lines = {}
     for _, n in ipairs(ORDER) do
-        table.insert(out, ("%s : **+%d**"):format(n, math.max(0, cur[n] - ((base and base[n]) or 0))))
+        local v = pend[n]
+        if v and v > 0 then lines[#lines + 1] = ("+%d %s"):format(v, n) end
     end
-    return table.concat(out, "\n")
+    pend = {}
+    if #lines == 0 then return end
+    local where
+    if phase == "farm" and (S.wave or 0) > 0 then
+        where = "Wave " .. S.wave
+    elseif game.PlaceId == LOBBY_ID then
+        where = "Lobby"
+    else
+        where = "Dungeon"
+    end
+    post("-# " .. CFG["Dungeon"] .. "  |  " .. where
+        .. "\n\nAccount : ||" .. player.Name .. "||\n\n" .. table.concat(lines, "\n"))
 end
 
-local function totalLines(cur)
-    local out = {}
-    for _, n in ipairs(ORDER) do
-        table.insert(out, ("%s : **%d**"):format(n, cur[n]))
-    end
-    return table.concat(out, "\n")
-end
-
--- Selesai satu run (kalah)
+-- Selesai satu run (kalah): catat rekor, tanpa webhook
 local function finishRun()
     if not S.pending then return end
     S.pending = false
     local wave = S.wave or 0
     S.runs = (S.runs or 0) + 1
     if wave > (S.best or 0) then S.best = wave end
+    S.lastWave = wave
+    phase = "retry"
     warn(("[IC] Kalah di wave %d"):format(wave))
     save()
 end
@@ -183,30 +211,216 @@ end
 local function startRun()
     S.pending = true
     S.wave = 0
-    S.runBase = items()
+    phase = "start"
 end
 
--- Log item di console
-task.delay(3, function()
+-- Deteksi item bertambah (console + webhook)
+do
     local last = items()
+    local ready = false
+    task.delay(8, function() ready = true end)
+
     player.AttributeChanged:Connect(function(a)
         local na = norm(a)
         for _, n in ipairs(ORDER) do
             if na == norm(n) .. "count" then
                 local v = player:GetAttribute(a)
                 if type(v) == "number" then
-                    if v > (last[n] or 0) then
-                        warn(("[IC] +%d %s"):format(v - (last[n] or 0), n))
-                    end
+                    local gain = v - (last[n] or 0)
                     last[n] = v
+                    if ready and gain > 0 then
+                        warn(("[IC] +%d %s"):format(gain, n))
+                        pend[n] = (pend[n] or 0) + gain
+                        if not pendScheduled then
+                            pendScheduled = true
+                            task.delay(tonumber(CFG["Item Webhook Delay"]) or 10, flush)
+                        end
+                    end
                 end
             end
         end
     end)
-end)
+end
 
 -- Run yang belum dilaporkan (misal teleport keluar dungeon)
 if S.pending then finishRun() end
+
+-- ===== FPS =====
+local baseFps = (game.PlaceId == DUNGEON_ID) and CFG["FPS Cap"] or CFG["Lobby FPS Cap"]
+local gameVisible = false
+
+local function applyFps()
+    if not setfpscap then return end
+    local cap = gameVisible and 30 or baseFps
+    pcall(setfpscap, tonumber(cap) or 15)
+end
+
+-- ===== GUI layar hitam =====
+local gui = {}
+
+local function buildGui()
+    local function mk(class, props, parent)
+        local o = Instance.new(class)
+        for k, v in pairs(props) do o[k] = v end
+        o.Parent = parent
+        return o
+    end
+
+    local parent = (gethui and gethui()) or game:GetService("CoreGui")
+    local sg = mk("ScreenGui", {
+        Name = "IC_AutoDungeon", ResetOnSpawn = false, IgnoreGuiInset = true,
+        DisplayOrder = 1000, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    }, parent)
+
+    local overlay = mk("Frame", {
+        Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.new(0, 0, 0),
+        BorderSizePixel = 0, Active = true,
+    }, sg)
+
+    local content = mk("Frame", {
+        Size = UDim2.new(0, 700, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
+        BackgroundTransparency = 1,
+    }, overlay)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 0), HorizontalAlignment = Enum.HorizontalAlignment.Center }, content)
+    local scale = mk("UIScale", {}, content)
+
+    local order = 0
+    local function nextOrder() order += 1 return order end
+
+    mk("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 56), BackgroundTransparency = 1, LayoutOrder = nextOrder(),
+        Text = CFG["Dungeon"] .. "  |  AUTO DUNGEON", TextColor3 = Color3.new(1, 1, 1),
+        Font = Enum.Font.GothamBold, TextSize = 24,
+    }, content)
+
+    local function row(size)
+        local f = mk("Frame", { Size = UDim2.new(1, 0, 0, 48), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, content)
+        mk("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Color3.fromRGB(44, 44, 44), BorderSizePixel = 0 }, f)
+        return mk("TextLabel", {
+            Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "",
+            TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = size,
+        }, f)
+    end
+
+    gui.status = row(19)
+    gui.mode = row(16)
+    gui.items = row(16)
+    gui.record = row(16)
+    gui.time = row(19)
+
+    mk("Frame", { Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, content)
+
+    local box = mk("Frame", {
+        Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = Color3.fromRGB(11, 11, 11),
+        BorderSizePixel = 0, LayoutOrder = nextOrder(),
+    }, content)
+    mk("UICorner", { CornerRadius = UDim.new(0, 8) }, box)
+    gui.last = mk("TextLabel", {
+        Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "Last Wave -",
+        TextColor3 = Color3.fromRGB(221, 221, 221), Font = Enum.Font.Code, TextSize = 14,
+    }, box)
+
+    mk("Frame", { Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, content)
+
+    local btn = mk("TextButton", {
+        Size = UDim2.new(0, 260, 0, 42), BackgroundColor3 = Color3.fromRGB(88, 101, 242),
+        Text = "SHOW GAME", TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold,
+        TextSize = 13, AutoButtonColor = true, LayoutOrder = nextOrder(),
+    }, content)
+    mk("UICorner", { CornerRadius = UDim.new(0, 8) }, btn)
+
+    mk("TextLabel", {
+        Size = UDim2.new(0, 200, 0, 24), Position = UDim2.new(0, 14, 1, -34), BackgroundTransparency = 1,
+        Text = "@Linzzx Z", TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold,
+        TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left,
+    }, overlay)
+
+    local mini = mk("TextButton", {
+        Size = UDim2.new(0, 96, 0, 28), Position = UDim2.new(0, 8, 0, 8),
+        BackgroundColor3 = Color3.fromRGB(88, 101, 242), Text = "HIDE GAME",
+        TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 11,
+        Visible = false,
+    }, sg)
+    mk("UICorner", { CornerRadius = UDim.new(0, 8) }, mini)
+
+    local function setBlack(on)
+        gui.black = on
+        overlay.Visible = on
+        mini.Visible = not on
+        gameVisible = not on
+        pcall(function() RunService:Set3dRenderingEnabled(not on) end)
+        applyFps()
+    end
+    gui.setBlack = setBlack
+
+    btn.Activated:Connect(function() setBlack(false) end)
+    mini.Activated:Connect(function() setBlack(true) end)
+
+    local function fit()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local vp = cam.ViewportSize
+        scale.Scale = math.min(1, vp.X / 740, vp.Y / 440)
+    end
+    fit()
+    if workspace.CurrentCamera then
+        workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
+    end
+
+    setBlack(CFG["Black Screen"] == true)
+end
+
+local function onOff(b) return b and "ON" or "OFF" end
+
+local function render()
+    if not gui.status or not gui.black then return end
+
+    local st
+    if phase == "farm" and (S.wave or 0) > 0 then
+        st = "Farming  |  Wave " .. S.wave
+    elseif phase == "start" then
+        st = "Starting Run"
+    elseif phase == "retry" then
+        st = "Waiting Retry"
+    else
+        st = "Joining Dungeon"
+    end
+    gui.status.Text = st
+
+    if game.PlaceId == DUNGEON_ID then
+        local ult = CFG["Auto Ult"] and player:GetAttribute("DungeonAutoUlt") == true
+        gui.mode.Text = ("Auto Battle %s  |  Auto Ult %s  |  AFK %s"):format(
+            onOff(autoOn), onOff(ult), onOff(player:GetAttribute("DungeonAfk") == true))
+    else
+        gui.mode.Text = "Auto Battle -  |  Auto Ult -  |  AFK -"
+    end
+
+    local it = items()
+    local parts = {}
+    for _, n in ipairs(ORDER) do parts[#parts + 1] = n .. " " .. fmt(it[n]) end
+    gui.items.Text = table.concat(parts, "  |  ")
+
+    gui.record.Text = ("Best Wave %s  |  Total Dungeon %sx"):format(fmt(S.best or 0), fmt(S.runs or 0))
+
+    local up = os.time() - (S.sessionStart or os.time())
+    gui.time.Text = ("%02dh %02dm %02ds"):format(math.floor(up / 3600), math.floor(up % 3600 / 60), up % 60)
+
+    gui.last.Text = "Last Wave " .. ((S.lastWave or 0) > 0 and fmt(S.lastWave) or "-")
+end
+
+if CFG["GUI"] then
+    local ok, err = pcall(buildGui)
+    if not ok then warn("[IC] GUI gagal:", tostring(err)) end
+    task.spawn(function()
+        while true do
+            if gui.black then pcall(render) end
+            task.wait(1)
+        end
+    end)
+end
+
+applyFps()
 
 local Remotes = RS:WaitForChild("Remotes")
 
@@ -219,7 +433,7 @@ end
 
 -- ===== Auto dungeon =====
 if game.PlaceId == LOBBY_ID then
-    setFps(15)
+    phase = "lobby"
     task.spawn(noCutscenes)
     task.wait(CFG["Join Delay"])
 
@@ -302,7 +516,6 @@ if game.PlaceId == LOBBY_ID then
     end
 
     while true do
-        setFps(15)
         local teamOk = false
         for _, team in ipairs(candidates()) do
             if call("SetTeam", team) then
@@ -325,6 +538,7 @@ if game.PlaceId == LOBBY_ID then
 
 elseif game.PlaceId == DUNGEON_ID then
     local Towers = Remotes:WaitForChild("Towers")
+    phase = "start"
 
     local DEFEAT = {
         Defeat = true, Lose = true, Lost = true, GameOver = true, Over = true,
@@ -336,6 +550,7 @@ elseif game.PlaceId == DUNGEON_ID then
     -- Nyalakan Auto battle, Auto ulti, AFK (game sendiri yang auto retry)
     local function assertOn()
         pcall(function() Towers.SetAuto:FireServer(true) end)
+        autoOn = true
         if CFG["Auto Ult"] then
             pcall(function() Towers.SetAutoUlt:FireServer(true) end)
         end
@@ -360,6 +575,7 @@ elseif game.PlaceId == DUNGEON_ID then
                 task.delay(1, assertOn)
             end
             S.wave = w
+            phase = "farm"
         elseif DEFEAT[k] then
             finishRun()
         end
@@ -367,12 +583,10 @@ elseif game.PlaceId == DUNGEON_ID then
 
     task.wait(3)
     assertOn()
-    setFps(5)
 
     -- Diam di dungeon sampai kalah, tidak rejoin
     while true do
         pcall(function()
-            setFps(5)
             if player:GetAttribute("DungeonAfk") ~= true then
                 Towers.SetAfk:FireServer(true)
             end
@@ -383,6 +597,6 @@ elseif game.PlaceId == DUNGEON_ID then
                 Towers.Treadmill:FireServer(TREADMILL)
             end
         end)
-        task.wait(1)
+        task.wait(3)
     end
 end
