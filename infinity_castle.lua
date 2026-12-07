@@ -636,4 +636,164 @@ if game.PlaceId == LOBBY_ID then
     end
 
     local function topIds(lists)
-     
+        local units = {}
+        for _, list in ipairs(lists) do
+            if type(list) == "table" then
+                for _, u in pairs(list) do
+                    if type(u) == "table" and type(u.Id) == "string"
+                        and not (TowerUtil.NeverPlayable and TowerUtil.NeverPlayable[u.CharacterName])
+                        and not blocked(u) then
+                        local ok, stats = pcall(TowerUtil.GetStats, u)
+                        u._dmg = ok and stats and stats.Damage or tonumber(u.Weight) or 0
+                        table.insert(units, u)
+                    end
+                end
+            end
+        end
+        table.sort(units, function(a, b) return a._dmg > b._dmg end)
+        local ids = {}
+        for i = 1, math.min(CFG["Team Size"], #units) do
+            ids[i] = units[i].Id
+        end
+        return ids
+    end
+
+    local function candidates()
+        local d = PlayerData.Get()
+        local out = {}
+        if type(d) ~= "table" then return out end
+
+        local packs = d.Inventory and d.Inventory.Packs or {}
+        local src = string.lower(CFG["Team Source"])
+
+        if src == "backpack" then
+            local a = topIds({ packs.Backpack })
+            if #a > 0 then table.insert(out, a) end
+        elseif src == "placed" then
+            local a = topIds({ packs.Placed })
+            if #a > 0 then table.insert(out, a) end
+        else
+            local all = topIds({ packs.Placed, packs.Backpack })
+            if #all > 0 then table.insert(out, all) end
+            local placed = topIds({ packs.Placed })
+            if #placed > 0 then table.insert(out, placed) end
+        end
+        return out
+    end
+
+    local function call(name, ...)
+        local args = { ... }
+        local ok, r = pcall(function()
+            return Party[name]:InvokeServer(unpack(args))
+        end)
+        local good = ok and not (type(r) == "table" and r.Success == false)
+        if not good then warn("[IC]", name, "gagal:", ser(r)) end
+        return good
+    end
+
+    while true do
+        setFps(15)
+        S.status = "Menyiapkan Tim"
+        refreshGui()
+
+        local teamOk = false
+        for _, team in ipairs(candidates()) do
+            if call("SetTeam", team) then
+                teamOk = true
+                break
+            end
+        end
+
+        if teamOk then
+            task.wait(0.5)
+            S.status = "Membuka Dungeon"
+            refreshGui()
+            if call("Open", CFG["Dungeon"]) then
+                task.wait(0.5)
+                S.status = "Memulai Dungeon"
+                refreshGui()
+                call("Start")
+            end
+        else
+            S.status = "Tim Kosong"
+            refreshGui()
+            warn("[IC] tidak ada unit yang bisa dipasang ke team")
+        end
+        task.wait(CFG["Retry Delay"])
+    end
+
+elseif game.PlaceId == DUNGEON_ID then
+    local Towers = Remotes:WaitForChild("Towers")
+
+    local DEFEAT = {
+        Defeat = true, Lose = true, Lost = true, GameOver = true, Over = true,
+        End = true, Ended = true, Result = true, Results = true, Finish = true,
+        Finished = true, Failed = true, Fail = true, Wipe = true, TeamDead = true,
+        Died = true,
+    }
+
+    local function syncModes(force)
+        pcall(function()
+            if force or player:GetAttribute("DungeonAuto") ~= true then
+                Towers.SetAuto:FireServer(true)
+            end
+            if CFG["Auto Ult"] and (force or player:GetAttribute("DungeonAutoUlt") ~= true) then
+                Towers.SetAutoUlt:FireServer(true)
+            end
+            if force or player:GetAttribute("DungeonAfk") ~= true then
+                Towers.SetAfk:FireServer(true)
+            end
+        end)
+    end
+
+    task.spawn(noCutscenes)
+    task.spawn(optimizeDungeonEnvironment)
+
+    Towers:WaitForChild("Event").OnClientEvent:Connect(function(d)
+        if type(d) ~= "table" then return end
+        local k = d.Kind
+        if k == "Lobby" then
+            if S.pending and (S.wave or 0) > 0 then finishRun() end
+            startRun()
+            task.delay(1, function() syncModes(true) end)
+            refreshGui()
+        elseif k == "WaveStart" then
+            local w = tonumber(d.Wave) or 0
+            if not S.pending then startRun() end
+            if w < (S.wave or 0) then
+                finishRun()
+                startRun()
+                task.delay(1, function() syncModes(true) end)
+            end
+            S.wave = w
+            S.status = "Wave " .. w
+            save()
+            refreshGui()
+        elseif DEFEAT[k] then
+            finishRun()
+            refreshGui()
+        end
+    end)
+
+    task.wait(3)
+    syncModes(true)
+    if screenHidden then
+        setFps(5)
+    end
+    refreshGui()
+
+    -- Loop utama tiap 4 detik; remote hanya dikirim bila status berubah
+    while true do
+        syncModes(false)
+        if CFG["Dungeon Treadmill"] then
+            pcall(function()
+                Towers.Treadmill:FireServer(TREADMILL)
+            end)
+        end
+        if screenHidden then
+            setFps(5)
+        end
+        refreshGui()
+        task.wait(4)
+    end
+end
