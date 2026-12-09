@@ -247,7 +247,7 @@ end
 if S.pending then finishRun() end
 
 -- ===== FPS =====
-local baseFps = (game.PlaceId == DUNGEON_ID) and CFG["FPS Cap"] or CFG["Lobby FPS Cap"]
+local baseFps = (game.PlaceId ~= LOBBY_ID) and CFG["FPS Cap"] or CFG["Lobby FPS Cap"]
 local gameVisible = false
 
 local function applyFps()
@@ -389,7 +389,7 @@ local function render()
     end
     gui.status.Text = st
 
-    if game.PlaceId == DUNGEON_ID then
+    if game.PlaceId ~= LOBBY_ID then
         local ult = CFG["Auto Ult"] and player:GetAttribute("DungeonAutoUlt") == true
         gui.mode.Text = ("Auto Battle %s  |  Auto Ult %s  |  AFK %s"):format(
             onOff(autoOn), onOff(ult), onOff(player:GetAttribute("DungeonAfk") == true))
@@ -536,6 +536,20 @@ if game.PlaceId == LOBBY_ID then
         return good
     end
 
+    -- Nama dungeon: coba apa adanya, lalu variasi huruf besar-kecil
+    local function dungeonNames()
+        local base = tostring(CFG["Dungeon"])
+        local list, seen = {}, {}
+        local function add(x)
+            if x ~= "" and not seen[x] then seen[x] = true list[#list + 1] = x end
+        end
+        add(base)
+        local title = base:lower():gsub("(%a)([%w']*)", function(a, b) return a:upper() .. b end)
+        add(title)
+        add((title:gsub(" Of ", " of "):gsub(" The ", " the ")))
+        return list
+    end
+
     while true do
         local teamOk = false
         for _, team in ipairs(candidates()) do
@@ -547,7 +561,11 @@ if game.PlaceId == LOBBY_ID then
 
         if teamOk then
             task.wait(0.5)
-            if call("Open", CFG["Dungeon"]) then
+            local opened = false
+            for _, nm in ipairs(dungeonNames()) do
+                if call("Open", nm) then opened = true break end
+            end
+            if opened then
                 task.wait(0.5)
                 call("Start")
             end
@@ -557,7 +575,8 @@ if game.PlaceId == LOBBY_ID then
         task.wait(CFG["Retry Delay"])
     end
 
-elseif game.PlaceId == DUNGEON_ID then
+else
+    -- semua place selain lobby dianggap dungeon (Infinity Castle, Valley Of The End, dll)
     local Towers = Remotes:WaitForChild("Towers")
     phase = "start"
 
