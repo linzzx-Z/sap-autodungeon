@@ -33,6 +33,7 @@ local DEFAULT = {
     ["Auto Ult"] = true,
     ["No Cutscenes"] = true,
     ["Dungeon Treadmill"] = true,
+    ["Anti Idle"] = true,
     ["GUI"] = true,
     ["Black Screen"] = true,
     ["FPS Cap"] = 5,
@@ -421,6 +422,26 @@ if CFG["GUI"] then
 end
 
 applyFps()
+
+-- Anti idle: cegah disconnect "idle 20 minutes" (error 278)
+if CFG["Anti Idle"] then
+    local okVU, VU = pcall(function() return game:GetService("VirtualUser") end)
+    if okVU and VU then
+        local function nudge()
+            pcall(function()
+                VU:CaptureController()
+                VU:ClickButton2(Vector2.new())
+            end)
+        end
+        player.Idled:Connect(nudge)
+        task.spawn(function()
+            while true do
+                task.wait(240)
+                nudge()
+            end
+        end)
+    end
+end
 
 local Remotes = RS:WaitForChild("Remotes")
 
